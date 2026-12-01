@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import Redis from 'ioredis';
 import { registerBackupRunner } from './backupRunner.js';
+import { registerGhostBlogRoutes } from './ghostBlogRouter.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -410,15 +411,14 @@ app.post('/api/ai/query', async (req, res) => {
 
     const effectiveBypass = Boolean(bypassEnabledCheck && userProfile.is_superadmin);
     if (!effectiveBypass) {
-      try {
-        const empRows = await dbGet('empresas', `select=ia_habilitada&idempresa=eq.${targetEmpresaId}&limit=1`, authHeader, { requireUserJwt: true });
-        if (empRows?.[0] && !empRows[0].ia_habilitada) {
-          return res.status(403).json({ ok: false, error: 'El módulo de IA no está habilitado para esta empresa.' });
-        }
-      } catch {}
+      const empRows = await dbGet('empresas', `select=ia_habilitada&idempresa=eq.${targetEmpresaId}&limit=1`, authHeader, { requireUserJwt: true });
+      if (!empRows?.[0]?.ia_habilitada) {
+        return res.status(403).json({ ok: false, error: 'El módulo de IA no está habilitado para esta empresa.' });
+      }
     }
 
-    const cacheKey = `ai:q:${idempresa}:${question.trim().toLowerCase()}`;
+    const sortedMods = Array.isArray(allowedModules) ? [...allowedModules].sort().join(',') : '';
+    const cacheKey = `ai:q:${idempresa}:${sortedMods}:${question.trim().toLowerCase()}`;
     const cached = await cacheGet(cacheKey);
     if (cached) {
       return res.json({ ...cached, cached: true, latencyMs: Date.now() - started });
@@ -497,6 +497,12 @@ async function insforgeFetch(pathWithQuery, opts = {}) {
 }
 
 registerBackupRunner(app, insforgeFetch, requireSuperAdminOrSecret);
+registerGhostBlogRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeAnonKey: process.env.VITE_INSFORGE_ANON_KEY || INSFORGE_KEY,
+  insforgeServiceKey: INSFORGE_KEY,
+  schema: SCHEMA,
+});
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Salvathore AI Bridge corriendo en http://0.0.0.0:${PORT} -> Ollama ${OLLAMA_URL} (${OLLAMA_MODEL})`);
