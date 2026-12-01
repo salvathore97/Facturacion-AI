@@ -504,6 +504,16 @@ registerGhostBlogRoutes(app, {
   schema: SCHEMA,
 });
 
+app.get('/api/client-ip', (req, res) => {
+  const cfIp = req.headers['cf-connecting-ip'];
+  const realIp = req.headers['x-real-ip'];
+  const xff = req.headers['x-forwarded-for'];
+  const raw = cfIp || realIp || (typeof xff === 'string' ? xff.split(',')[0].trim() : '') || req.socket?.remoteAddress || '';
+  const cleanIp = String(raw).replace(/^::ffff:/, '').trim() || '127.0.0.1';
+  const country = req.headers['cf-ipcountry'] || null;
+  res.json({ ok: true, ip: cleanIp, country });
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Salvathore AI Bridge corriendo en http://0.0.0.0:${PORT} -> Ollama ${OLLAMA_URL} (${OLLAMA_MODEL})`);
 });
