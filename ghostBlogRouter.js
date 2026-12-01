@@ -84,39 +84,39 @@ export function registerGhostBlogRoutes(app, { insforgeUrl, insforgeAnonKey, ins
       throw err;
     }
     const token = authHeader.slice(7).trim();
-    const userRes = await fetch(`${insforgeUrl}/api/auth/user`, {
-      headers: {
-        apikey: insforgeAnonKey || insforgeServiceKey,
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    if (!userRes.ok) {
-      const err = new Error('Token de sesión inválido o expirado.');
-      err.status = 401;
-      throw err;
+    let subFilter = '';
+    try {
+      const parts = token.split('.');
+      if (parts.length >= 2) {
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+        if (payload?.sub) {
+          subFilter = `&id=eq.${encodeURIComponent(payload.sub)}`;
+        }
+      }
+    } catch {
+      // ignore malformed payload, PostgREST will reject invalid JWT
     }
-    const userJson = await userRes.json();
-    const email = userJson?.email || userJson?.user?.email;
-    if (!email) {
-      const err = new Error('Usuario no identificado.');
-      err.status = 401;
-      throw err;
-    }
+
     const profRes = await fetch(
-      `${insforgeUrl}/api/database/records/profiles?select=idempresa,is_superadmin,nick&email=eq.${encodeURIComponent(email)}&limit=1`,
+      `${insforgeUrl}/api/database/records/profiles?select=id,idempresa,is_superadmin,nick${subFilter}&limit=1`,
       {
         headers: {
-          apikey: insforgeServiceKey,
-          Authorization: `Bearer ${insforgeServiceKey}`,
+          apikey: insforgeAnonKey || insforgeServiceKey,
+          Authorization: authHeader,
           'Accept-Profile': schema,
         },
       }
     );
-    const profList = profRes.ok ? await profRes.json() : [];
+    if (!profRes.ok) {
+      const err = new Error('Token de sesión inválido o expirado.');
+      err.status = 401;
+      throw err;
+    }
+    const profList = await profRes.json();
     const profile = Array.isArray(profList) ? profList[0] : null;
     if (!profile) {
       const err = new Error('Perfil de usuario no encontrado.');
-      err.status = 403;
+      err.status = 401;
       throw err;
     }
     if (!profile.is_superadmin && Number(profile.idempresa) !== Number(idempresa)) {
