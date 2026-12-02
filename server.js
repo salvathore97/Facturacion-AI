@@ -514,6 +514,65 @@ app.get('/api/client-ip', (req, res) => {
   res.json({ ok: true, ip: cleanIp, country });
 });
 
+app.get('/api/docs.json', (req, res) => {
+  res.json({
+    service: 'Salvathore AI Bridge & Ghost CMS Proxy',
+    version: '1.0.0',
+    baseUrl: 'https://ai.salvathore.lat',
+    endpoints: [
+      { method: 'GET', path: '/api/client-ip', auth: 'public', description: 'Detecta IP pública real y país desde Cloudflare.' },
+      { method: 'GET', path: '/api/blog/status', auth: 'public', description: 'Estado de conexión con Ghost CMS.' },
+      { method: 'GET', path: '/api/blog/public/posts?idempresa=ID', auth: 'public', description: 'Lista artículos publicados filtrados por #emp-{idempresa}.' },
+      { method: 'GET', path: '/api/blog/public/post?idempresa=ID&slug=SLUG', auth: 'public', description: 'Lee un artículo publicado por slug.' },
+      { method: 'GET', path: '/api/blog/admin/posts?idempresa=ID', auth: 'Bearer JWT', description: 'Lista borradores y publicados de la empresa.' },
+      { method: 'POST', path: '/api/blog/admin/posts', auth: 'Bearer JWT', description: 'Crea artículo en Ghost con tag #emp-{idempresa}.' },
+      { method: 'PUT', path: '/api/blog/admin/posts/:id', auth: 'Bearer JWT', description: 'Actualiza artículo verificando pertenencia.' },
+      { method: 'DELETE', path: '/api/blog/admin/posts/:id?idempresa=ID', auth: 'Bearer JWT', description: 'Elimina artículo verificando pertenencia.' },
+      { method: 'POST', path: '/api/blog/admin/upload', auth: 'Bearer JWT', description: 'Sube imagen base64 a Ghost Media.' },
+      { method: 'POST', path: '/api/ai/query', auth: 'Bearer JWT', description: 'Consulta analítica en lenguaje natural (Ollama + PostgREST).' },
+    ],
+  });
+});
+
+app.get('/docs', (req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.send(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Salvathore Backend API Docs</title>
+  <style>
+    body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:32px 16px}
+    .wrap{max-width:960px;margin:0 auto}
+    h1{font-size:28px;margin:0 0 8px}
+    p.sub{color:#94a3b8;margin:0 0 24px}
+    .card{background:#1e293b;border:1px solid #334155;border-radius:14px;padding:18px;margin-bottom:14px}
+    .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+    .m{font-size:11px;font-weight:800;padding:4px 9px;border-radius:6px;background:#065f46;color:#6ee7b7}
+    .m.POST{background:#1e3a8a;color:#93c5fd}.m.PUT{background:#78350f;color:#fcd34d}.m.DELETE{background:#7f1d1d;color:#fca5a5}
+    code{font-family:ui-monospace,monospace;font-size:13px;color:#f8fafc}
+    .auth{font-size:12px;color:#38bdf8}
+    .desc{font-size:13px;color:#cbd5e1;margin:0}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Salvathore Backend API Docs</h1>
+    <p class="sub">Endpoints activos en <code>https://ai.salvathore.lat</code> · Spec JSON en <a href="/api/docs.json" style="color:#38bdf8">/api/docs.json</a> · Documentación completa en <a href="https://factos.salvathore.lat/api-docs" style="color:#38bdf8">factos.salvathore.lat/api-docs</a></p>
+    <div id="list">Cargando...</div>
+  </div>
+  <script>
+    fetch('/api/docs.json').then(r=>r.json()).then(d=>{
+      document.getElementById('list').innerHTML = d.endpoints.map(e=>
+        '<div class="card"><div class="row"><span class="m '+e.method+'">'+e.method+'</span><code>'+e.path+'</code><span class="auth">('+e.auth+')</span></div><p class="desc">'+e.description+'</p></div>'
+      ).join('');
+    });
+  </script>
+</body>
+</html>`);
+});
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`Salvathore AI Bridge corriendo en http://0.0.0.0:${PORT} -> Ollama ${OLLAMA_URL} (${OLLAMA_MODEL})`);
 });
