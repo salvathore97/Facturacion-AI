@@ -492,7 +492,7 @@ app.post('/api/ai/admin-advisor', async (req, res) => {
 
     const [empresas, tickets, ncfs, sessions] = await Promise.all([
       insforgeFetch('empresas?select=idempresa,nombre,subdominio,modulo_activo,estado_suscripcion,ia_habilitada&limit=200').catch(() => []),
-      insforgeFetch('soporte_tickets?select=id,titulo,estado,prioridad,idempresa,created_at&order=created_at.desc&limit=50').catch(() => []),
+      insforgeFetch('tickets_soporte?select=id,titulo,estado,prioridad,idempresa,created_at&order=created_at.desc&limit=50').catch(() => []),
       insforgeFetch('secuencias_ncf?select=idempresa,tipo_ncf,numero_actual,numero_final,activo&activo=eq.true&limit=200').catch(() => []),
       insforgeFetch('user_sessions?select=id,email,ip_address,idempresa,is_active,last_active_at&is_active=eq.true&limit=200').catch(() => []),
     ]);
