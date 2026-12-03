@@ -476,6 +476,123 @@ Redacta una respuesta ejecutiva, breve y clara en español usando ÚNICAMENTE es
   }
 });
 
+// ── AI Advisor para Panel Súper Admin (factos.salvathore.lat) ──
+app.post('/api/ai/admin-advisor', async (req, res) => {
+  const started = Date.now();
+  try {
+    const profile = await verifyJwtProfile(req.headers.authorization || '');
+    if (!profile || !profile.is_superadmin) {
+      return res.status(403).json({ ok: false, error: 'Acceso restringido a Súper Administradores.' });
+    }
+
+    const question = String(req.body?.question || '').trim();
+    if (!question) {
+      return res.status(400).json({ ok: false, error: 'La pregunta es obligatoria.' });
+    }
+
+    const [empresas, tickets, ncfs, sessions] = await Promise.all([
+      insforgeFetch('empresas?select=idempresa,nombre,subdominio,modulo_activo,estado_suscripcion,ia_habilitada&limit=200').catch(() => []),
+      insforgeFetch('soporte_tickets?select=id,titulo,estado,prioridad,idempresa,created_at&order=created_at.desc&limit=50').catch(() => []),
+      insforgeFetch('secuencias_ncf?select=idempresa,tipo_ncf,numero_actual,numero_final,activo&activo=eq.true&limit=200').catch(() => []),
+      insforgeFetch('user_sessions?select=id,email,ip_address,idempresa,is_active,last_active_at&is_active=eq.true&limit=200').catch(() => []),
+    ]);
+
+    const empList = Array.isArray(empresas) ? empresas : [];
+    const empMap = new Map(empList.map((e) => [e.idempresa, e.nombre]));
+    const statusCounts = {};
+    empList.forEach((e) => {
+      const st = e.estado_suscripcion || 'sin_estado';
+      statusCounts[st] = (statusCounts[st] || 0) + 1;
+    });
+
+    const openTickets = (Array.isArray(tickets) ? tickets : []).filter(
+      (t) => !['cerrado', 'resuelto', 'closed', 'resolved'].includes(String(t.estado || '').toLowerCase())
+    );
+
+    const lowNcf = (Array.isArray(ncfs) ? ncfs : [])
+      .map((n) => ({
+        empresa: empMap.get(n.idempresa) || `Empresa #${n.idempresa}`,
+        tipo: n.tipo_ncf,
+        restantes: Number(n.numero_final || 0) - Number(n.numero_actual || 0),
+      }))
+      .filter((n) => n.restantes < 100);
+
+    const activeSess = Array.isArray(sessions) ? sessions : [];
+    const ipByUser = {};
+    activeSess.forEach((s) => {
+      if (!s.email) return;
+      if (!ipByUser[s.email]) ipByUser[s.email] = new Set();
+      if (s.ip_address) ipByUser[s.email].add(s.ip_address);
+    });
+    const multiIpUsers = Object.entries(ipByUser)
+      .filter(([, ips]) => ips.size > 1)
+      .map(([email, ips]) => `${email} (${ips.size} IPs)`);
+
+    const snapshot = {
+      total_empresas: empList.length,
+      estados_suscripcion: statusCounts,
+      empresas: empList.map((e) => ({
+        id: e.idempresa,
+        nombre: e.nombre,
+        modulo: e.modulo_activo,
+        estado: e.estado_suscripcion,
+      })),
+      tickets_abiertos: openTickets.length,
+      detalle_tickets: openTickets.slice(0, 10).map((t) => ({
+        id: t.id,
+        titulo: t.titulo,
+        estado: t.estado,
+        prioridad: t.prioridad,
+        empresa: empMap.get(t.idempresa) || `#${t.idempresa}`,
+      })),
+      alertas_ncf_bajo: lowNcf.slice(0, 15),
+      sesiones_activas_erp: activeSess.length,
+      usuarios_multiples_ips: multiIpUsers,
+    };
+
+    const prompt = [
+      'Eres el AI Advisor estratégico de Salvathore SaaS Platform (Control Center).',
+      'Responde en español, de forma ejecutiva, clara y accionable usando EXCLUSIVAMENTE los datos reales proporcionados.',
+      'No inventes cifras ni empresas que no estén en el contexto.',
+      `DATOS EN TIEMPO REAL:\n${JSON.stringify(snapshot)}`,
+      `PREGUNTA DEL SUPER ADMIN:\n${question}`,
+    ].join('\n\n');
+
+    let answer = '';
+    let usedOllama = true;
+    try {
+      answer = await ollamaGenerate(prompt, {
+        system: 'Eres el asistente ejecutivo SaaS de Salvathore. Responde con viñetas claras, concisas y basadas solo en los datos provistos.',
+      });
+    } catch (ollamaErr) {
+      usedOllama = false;
+      answer =
+        `Resumen en tiempo real (Ollama no disponible: ${ollamaErr.message}):\n` +
+        `• Empresas registradas: ${snapshot.total_empresas} (${Object.entries(statusCounts).map(([k, v]) => `${k}: ${v}`).join(', ')})\n` +
+        `• Tickets abiertos: ${snapshot.tickets_abiertos}\n` +
+        `• Alertas NCF (<100 restantes): ${snapshot.alertas_ncf_bajo.length}\n` +
+        `• Sesiones ERP activas: ${snapshot.sesiones_activas_erp}` +
+        (multiIpUsers.length > 0 ? `\n• Usuarios con múltiples IPs: ${multiIpUsers.join(', ')}` : '');
+    }
+
+    return res.json({
+      ok: true,
+      answer: answer.trim(),
+      snapshot: {
+        total_empresas: snapshot.total_empresas,
+        tickets_abiertos: snapshot.tickets_abiertos,
+        alertas_ncf: snapshot.alertas_ncf_bajo.length,
+        sesiones_activas: snapshot.sesiones_activas_erp,
+      },
+      model: usedOllama ? OLLAMA_MODEL : 'fallback-metrics',
+      latencyMs: Date.now() - started,
+    });
+  } catch (err) {
+    console.error('AI Admin Advisor error:', err);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 async function insforgeFetch(pathWithQuery, opts = {}) {
   const method = (opts.method || 'GET').toUpperCase();
   const res = await fetch(`${INSFORGE_URL}/api/database/records/${pathWithQuery}`, {
