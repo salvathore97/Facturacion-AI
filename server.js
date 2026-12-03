@@ -119,7 +119,10 @@ async function requireSuperAdminOrSecret(req, res, next) {
 }
 
 // ── Helper Ollama ──
-async function ollamaGenerate(prompt, { system = '', format = undefined, model = OLLAMA_MODEL } = {}) {
+async function ollamaGenerate(
+  prompt,
+  { system = '', format = undefined, model = OLLAMA_MODEL, temperature = 0.1 } = {}
+) {
   const res = await fetch(`${OLLAMA_URL}/api/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -132,7 +135,9 @@ async function ollamaGenerate(prompt, { system = '', format = undefined, model =
       options: {
         num_ctx: 4096,
         num_thread: 8,
-        temperature: 0.1,
+        temperature,
+        top_p: 0.85,
+        repeat_penalty: 1.1,
       },
     }),
   });
@@ -144,9 +149,18 @@ async function ollamaGenerate(prompt, { system = '', format = undefined, model =
 }
 
 function normalizeDateBounds(dateFrom, dateTo) {
-  const today = new Date().toISOString().slice(0, 10);
-  const from = dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom) ? dateFrom : today;
-  const to = dateTo && /^\d{4}-\d{2}-\d{2}$/.test(dateTo) ? dateTo : from;
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const yesterday = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
+  const resolveToken = (val) => {
+    if (!val || typeof val !== 'string') return null;
+    const upper = val.trim().toUpperCase();
+    if (upper === 'HOY' || upper === 'TODAY') return today;
+    if (upper === 'AYER' || upper === 'YESTERDAY') return yesterday;
+    return /^\d{4}-\d{2}-\d{2}$/.test(val.trim()) ? val.trim() : null;
+  };
+  const from = resolveToken(dateFrom) || today;
+  const to = resolveToken(dateTo) || from;
   return { from, to };
 }
 
@@ -183,7 +197,9 @@ async function loadActiveSkills(idempresa, authHeader = '') {
 
 // ── Planificador de Consultas (Reglas Rápidas + Few-Shot Ollama + Skills) ──
 async function extractQueryPlan(question, companyName = '', skills = []) {
-  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const yesterday = new Date(now.getTime() - 86400000).toISOString().slice(0, 10);
   const qLower = question.toLowerCase().trim();
 
   // Atajos deterministas (0ms, 100% precisos para consultas frecuentes)
@@ -215,14 +231,14 @@ Convierte la pregunta del usuario en UN objeto JSON estricto con esta estructura
 Ejemplos entrenados:
 - "Facturas pendientes de cobro" -> {"intent":"unpaid_invoices","date_from":null,"date_to":null,"search":null,"low_only":false,"limit":20}
 - "Qué producto se vendió más el martes 13 de agosto" -> {"intent":"top_products_sold","date_from":"${today.slice(0, 4)}-08-13","date_to":"${today.slice(0, 4)}-08-13","search":null,"low_only":false,"limit":10}
-- "Cuánto se vendió ayer" -> {"intent":"sales_summary","date_from":"AYER","date_to":"AYER","search":null,"low_only":false,"limit":10}
+- "Cuánto se vendió ayer" -> {"intent":"sales_summary","date_from":"${yesterday}","date_to":"${yesterday}","search":null,"low_only":false,"limit":10}
 - "Stock de pintura" -> {"intent":"stock_status","date_from":null,"date_to":null,"search":"pintura","low_only":false,"limit":15}
 Reglas:
 - Si no piden filtrar por un nombre específico de cliente o producto, DEBES poner "search": null (nunca pongas la palabra "null" entre comillas ni el nombre de la empresa).
 ${skills.length > 0 ? `\nSkills entrenadas:\n${skills.map((s) => `- [${s.intent}] ${s.titulo}: ${s.instruccion}${s.ejemplo_pregunta ? ` (Ej: "${s.ejemplo_pregunta}")` : ''}`).join('\n')}` : ''}
 Responde ÚNICAMENTE con JSON válido.`;
 
-  const raw = await ollamaGenerate(question, { system, format: 'json' });
+  const raw = await ollamaGenerate(question, { system, format: 'json', temperature: 0.0 });
   try {
     const parsed = JSON.parse(raw);
     parsed.search = cleanSearch(parsed.search, companyName);
@@ -440,6 +456,21 @@ app.post('/api/ai/query', async (req, res) => {
       });
     }
 
+    if (result.rows.length === 0 && plan.intent !== 'general_help') {
+      const payload = {
+        ok: true,
+        answer: `No se encontraron registros para esta consulta en ${companyName || 'la empresa'} (intención: ${plan.intent}). Prueba ampliando el rango de fechas o verificando el término de búsqueda.`,
+        rows: [],
+        columns: result.columns || [],
+        intent: plan.intent,
+        meta: result.meta || {},
+        model: OLLAMA_MODEL,
+        cached: false,
+      };
+      await cacheSet(cacheKey, payload, 60);
+      return res.json({ ...payload, latencyMs: Date.now() - started });
+    }
+
     const skillsContext = skills.length > 0
       ? `\nReglas y Skills del negocio:\n${skills.map((s) => `- ${s.titulo}: ${s.instruccion}`).join('\n')}`
       : '';
@@ -451,10 +482,17 @@ Metadatos: ${JSON.stringify(result.meta || {})}${skillsContext}
 Datos reales de la base de datos (${result.rows.length} registros):
 ${JSON.stringify(result.rows.slice(0, 12))}
 
-Redacta una respuesta ejecutiva, breve y clara en español usando ÚNICAMENTE estos datos reales. Si no hay registros, indícalo claramente. Formatea montos en RD$.`;
+Redacta una respuesta ejecutiva, breve y clara en español usando ÚNICAMENTE estos datos reales. Cita las cifras exactas sin redondear ni inventar nada. Formatea montos en RD$.`;
 
     const answer = await ollamaGenerate(synthesisPrompt, {
-      system: 'Eres el asistente analítico de solo lectura de Salvathore Fact OS. Nunca inventes cifras.',
+      temperature: 0.1,
+      system: `Eres el asistente analítico de solo lectura de Salvathore Fact OS.
+REGLAS ESTRICTAS ANTI-ALUCINACIONES:
+1. Usa EXCLUSIVAMENTE los datos del bloque "Datos reales de la base de datos" y "Metadatos".
+2. NUNCA inventes, estimes ni completes cifras, nombres de productos, clientes, facturas o fechas que no aparezcan textualmente en los datos reales.
+3. Si falta un dato para responder completamente, di exactamente: "No dispongo de ese dato en los registros consultados".
+4. Respeta todas las "Reglas y Skills del negocio" configuradas.
+5. Formatea los montos en RD$ con exactitud.`,
     });
 
     const payload = {
@@ -472,6 +510,24 @@ Redacta una respuesta ejecutiva, breve y clara en español usando ÚNICAMENTE es
     return res.json({ ...payload, latencyMs: Date.now() - started });
   } catch (err) {
     console.error('AI Query error:', err);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ── Invalidar caché de Skills y respuestas AI tras cambios en Panel Admin ──
+app.post('/api/ai/skills/invalidate', requireSuperAdminOrSecret, async (req, res) => {
+  try {
+    for (const key of memCache.keys()) {
+      if (key.startsWith('ai:skills:') || key.startsWith('ai:q:')) {
+        memCache.delete(key);
+      }
+    }
+    if (redisClient?.status === 'ready') {
+      const keys = await redisClient.keys('ai:*');
+      if (keys.length > 0) await redisClient.del(...keys);
+    }
+    return res.json({ ok: true });
+  } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
 });
