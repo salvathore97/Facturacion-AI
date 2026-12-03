@@ -532,6 +532,44 @@ app.post('/api/ai/skills/invalidate', requireSuperAdminOrSecret, async (req, res
   }
 });
 
+// ── Uptime Check real desde servidor (sin limitaciones no-cors del navegador) ──
+app.post('/api/ai/uptime-check', requireSuperAdminOrSecret, async (req, res) => {
+  try {
+    const targets = Array.isArray(req.body?.targets) ? req.body.targets.slice(0, 50) : [];
+    const results = await Promise.all(
+      targets.map(async (t) => {
+        const url = String(t.url || '').trim();
+        if (!/^https?:\/\//i.test(url)) {
+          return { idempresa: t.idempresa, ok: false, status_code: 0, tiempo_ms: 0 };
+        }
+        const start = Date.now();
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 6000);
+          const r = await fetch(url, { method: 'GET', redirect: 'follow', signal: controller.signal });
+          clearTimeout(timer);
+          return {
+            idempresa: t.idempresa,
+            ok: r.status >= 200 && r.status < 400,
+            status_code: r.status,
+            tiempo_ms: Math.max(1, Date.now() - start),
+          };
+        } catch {
+          return {
+            idempresa: t.idempresa,
+            ok: false,
+            status_code: 0,
+            tiempo_ms: Math.max(1, Date.now() - start),
+          };
+        }
+      })
+    );
+    return res.json({ ok: true, results });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // ── AI Advisor para Panel Súper Admin (factos.salvathore.lat) ──
 app.post('/api/ai/admin-advisor', async (req, res) => {
   const started = Date.now();
