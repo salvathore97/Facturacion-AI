@@ -715,14 +715,66 @@ registerGhostBlogRoutes(app, {
   schema: SCHEMA,
 });
 
-app.get('/api/client-ip', (req, res) => {
+function isPrivateIp(ip) {
+  if (!ip) return true;
+  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fc00:|fe80:|localhost|Desconocida)/i.test(ip);
+}
+
+async function resolveIpGeo(ip, fallbackCountry = null) {
+  const clean = String(ip || '').replace(/^::ffff:/, '').trim();
+  if (!clean || isPrivateIp(clean)) {
+    return { ip: clean || '127.0.0.1', country: fallbackCountry || 'Local', country_code: fallbackCountry || 'LOC', city: 'Red Local', region: '', isp: '' };
+  }
+  const cacheKey = `geo:ip:${clean}`;
+  const cached = await cacheGet(cacheKey);
+  if (cached) return cached;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const r = await fetch(`https://ipwho.is/${encodeURIComponent(clean)}`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (r.ok) {
+      const d = await r.json();
+      if (d && d.success !== false) {
+        const info = {
+          ip: clean,
+          country: d.country || fallbackCountry || '',
+          country_code: d.country_code || fallbackCountry || '',
+          city: d.city || '',
+          region: d.region || '',
+          isp: d.connection?.isp || '',
+        };
+        await cacheSet(cacheKey, info, 86400);
+        return info;
+      }
+    }
+  } catch {}
+  return { ip: clean, country: fallbackCountry || '', country_code: fallbackCountry || '', city: '', region: '', isp: '' };
+}
+
+app.get('/api/client-ip', async (req, res) => {
   const cfIp = req.headers['cf-connecting-ip'];
   const realIp = req.headers['x-real-ip'];
   const xff = req.headers['x-forwarded-for'];
-  const raw = cfIp || realIp || (typeof xff === 'string' ? xff.split(',')[0].trim() : '') || req.socket?.remoteAddress || '';
+  const raw = req.query.ip || cfIp || realIp || (typeof xff === 'string' ? xff.split(',')[0].trim() : '') || req.socket?.remoteAddress || '';
   const cleanIp = String(raw).replace(/^::ffff:/, '').trim() || '127.0.0.1';
-  const country = req.headers['cf-ipcountry'] || null;
-  res.json({ ok: true, ip: cleanIp, country });
+  const cfCountry = req.headers['cf-ipcountry'] || null;
+  const geo = await resolveIpGeo(cleanIp, cfCountry);
+  res.json({ ok: true, ...geo });
+});
+
+app.post('/api/ip-geo-batch', async (req, res) => {
+  try {
+    const ips = Array.isArray(req.body?.ips) ? [...new Set(req.body.ips.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 40) : [];
+    const results = await Promise.all(ips.map((ip) => resolveIpGeo(ip)));
+    const map = {};
+    for (const r of results) {
+      map[r.ip] = r;
+    }
+    res.json({ ok: true, locations: map });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 app.get('/api/docs.json', (req, res) => {
