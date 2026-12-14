@@ -64,24 +64,32 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
   async function buildDailySummaryText(idempresa, useOllama = true) {
     const nowRD = new Date(Date.now() - 4 * 3600 * 1000);
     const today = nowRD.toISOString().split('T')[0];
+    const monthStart = `${today.slice(0, 7)}-01`;
 
-    const [empRows, facRows, gastoRows, lowStockRows] = await Promise.all([
+    const [empRows, facRows, facMonthRows, gastoRows, acadRows, lowStockRows] = await Promise.all([
       dbGet(`empresas?idempresa=eq.${idempresa}&select=nombre,nombrecorto&limit=1`),
       dbGet(`facturascli?idempresa=eq.${idempresa}&fecha=eq.${today}&select=total,pagada,tipo_comprobante&limit=500`),
+      dbGet(`facturascli?idempresa=eq.${idempresa}&fecha=gte.${monthStart}&select=total&limit=2000`),
       dbGet(`gastos?idempresa=eq.${idempresa}&fecha=eq.${today}&select=total,concepto&limit=200`),
+      dbGet(`audit_log?idempresa=eq.${idempresa}&modulo=eq.ACADEMIA&accion=eq.COBRO_MATRICULA&fecha=gte.${today}T00:00:00&select=detalle&limit=200`),
       dbGet(`productos?idempresa=eq.${idempresa}&es_servicio=eq.false&stockfis=lte.5&select=referencia,descripcion,stockfis&limit=10`),
     ]);
 
     const empName = empRows?.[0]?.nombrecorto || empRows?.[0]?.nombre || `Empresa #${idempresa}`;
     const totalVentas = facRows.reduce((s, f) => s + Number(f.total || 0), 0);
     const cantFacturas = facRows.length;
+    const totalMes = facMonthRows.reduce((s, f) => s + Number(f.total || 0), 0);
+    const totalAcademiaHoy = acadRows.reduce((s, a) => {
+      const d = a.detalle || {};
+      return s + Number(d.monto || d.monto_abonado || d.importe || d.total || 0);
+    }, 0);
     const totalGastos = gastoRows.reduce((s, g) => s + Number(g.total || 0), 0);
-    const netoDia = totalVentas - totalGastos;
+    const netoDia = totalVentas + totalAcademiaHoy - totalGastos;
 
     let aiInsight = '';
     if (useOllama && typeof ollamaGenerate === 'function') {
       try {
-        const prompt = `Eres el asistente financiero de "${empName}". Redacta en español un comentario ejecutivo muy breve (máximo 2 oraciones, sin markdown) sobre este cierre del día (${today}): Ventas RD$ ${totalVentas.toFixed(2)} (${cantFacturas} facturas), Gastos RD$ ${totalGastos.toFixed(2)}, Neto RD$ ${netoDia.toFixed(2)}, Productos con stock bajo: ${lowStockRows.length}.`;
+        const prompt = `Eres el auditor interno de "${empName}". Redacta en español un comentario ejecutivo breve y preciso (máximo 2 oraciones, sin markdown). Datos reales de hoy (${today}): Ventas facturadas hoy RD$ ${totalVentas.toFixed(2)} (${cantFacturas} docs), Cobros Academia hoy RD$ ${totalAcademiaHoy.toFixed(2)}, Gastos hoy RD$ ${totalGastos.toFixed(2)}, Balance neto de hoy RD$ ${netoDia.toFixed(2)}, Ventas acumuladas del mes RD$ ${totalMes.toFixed(2)}, Productos con stock bajo: ${lowStockRows.length}. Si hoy no hubo ventas ni gastos, indícalo sin decir que hubo pérdida.`;
         aiInsight = (await ollamaGenerate(prompt, { temperature: 0.2 })).trim();
       } catch {
         aiInsight = '';
@@ -91,9 +99,11 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     const lines = [
       `📊 <b>${empName} — Resumen Diario (${today})</b>`,
       ``,
-      `💰 <b>Ventas:</b> RD$ ${totalVentas.toLocaleString('es-DO', { minimumFractionDigits: 2 })} (${cantFacturas} doc.)`,
-      `💸 <b>Gastos:</b> RD$ ${totalGastos.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
-      `📈 <b>Balance Neto:</b> RD$ ${netoDia.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
+      `💰 <b>Ventas Hoy:</b> RD$ ${totalVentas.toLocaleString('es-DO', { minimumFractionDigits: 2 })} (${cantFacturas} doc.)`,
+      ...(totalAcademiaHoy > 0 ? [`🎓 <b>Academia Hoy:</b> RD$ ${totalAcademiaHoy.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`] : []),
+      `💸 <b>Gastos Hoy:</b> RD$ ${totalGastos.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
+      `📈 <b>Balance Neto Hoy:</b> RD$ ${netoDia.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
+      `🗓️ <b>Acumulado del Mes:</b> RD$ ${totalMes.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
       `📦 <b>Stock bajo (≤5):</b> ${lowStockRows.length} producto(s)`,
     ];
     if (aiInsight) {
