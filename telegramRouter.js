@@ -97,7 +97,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       `📦 <b>Stock bajo (≤5):</b> ${lowStockRows.length} producto(s)`,
     ];
     if (aiInsight) {
-      lines.push(``, `🤖 <i>Análisis Ollama:</i> ${aiInsight.replace(/[<>]/g, '')}`);
+      lines.push(``, `💼 <i>Auditor Interno:</i> ${aiInsight.replace(/[<>]/g, '')}`);
     }
     return { text: lines.join('\n'), usedOllama: Boolean(aiInsight) };
   }
@@ -202,7 +202,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       if ((usar_ia_ollama ?? cfg.usar_ia_ollama) && bodyText && typeof ollamaGenerate === 'function') {
         try {
           const ai = await ollamaGenerate(`Resume en 1 oración clara en español esta alerta de negocio: ${titulo} - ${bodyText}`, { temperature: 0.1 });
-          if (ai?.trim()) bodyText += `\n\n🤖 <i>${ai.trim().replace(/[<>]/g, '')}</i>`;
+          if (ai?.trim()) bodyText += `\n\n💼 <i>Auditor Interno:</i> ${ai.trim().replace(/[<>]/g, '')}`;
         } catch {}
       }
 
