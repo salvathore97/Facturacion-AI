@@ -33,7 +33,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     if (cachedBot.token && Date.now() - cachedBot.ts < 60_000) return cachedBot;
     let token = process.env.TELEGRAM_BOT_TOKEN || '';
     if (!token) {
-      const rows = await dbGet(`admin_integraciones?servicio=eq.alertas_config&select=config&limit=1`);
+      const rows = await dbGet(`notificaciones_config?tipo=eq.global_alerts&select=config&limit=1`);
       token = rows?.[0]?.config?.telegram_bot_token || '';
     }
     let username = cachedBot.username || 'SalvaFactOsbot';
