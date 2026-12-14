@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import Redis from 'ioredis';
 import { registerBackupRunner } from './backupRunner.js';
 import { registerGhostBlogRoutes } from './ghostBlogRouter.js';
+import { registerTelegramRoutes } from './telegramRouter.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -834,6 +835,13 @@ app.get('/docs', (req, res) => {
   </script>
 </body>
 </html>`);
+});
+
+registerTelegramRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeKey: INSFORGE_KEY,
+  schema: SCHEMA,
+  ollamaGenerate,
 });
 
 app.listen(PORT, '0.0.0.0', () => {
