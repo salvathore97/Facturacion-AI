@@ -66,30 +66,72 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     const today = nowRD.toISOString().split('T')[0];
     const monthStart = `${today.slice(0, 7)}-01`;
 
-    const [empRows, facRows, facMonthRows, gastoRows, acadRows, lowStockRows] = await Promise.all([
-      dbGet(`empresas?idempresa=eq.${idempresa}&select=nombre,nombrecorto&limit=1`),
+    const empRows = await dbGet(`empresas?idempresa=eq.${idempresa}&select=nombre,nombrecorto,modulo_activo,modulos_activos&limit=1`);
+    const emp = empRows?.[0] || {};
+    const empName = emp.nombrecorto || emp.nombre || `Empresa #${idempresa}`;
+    const modsRaw = Array.isArray(emp.modulos_activos)
+      ? emp.modulos_activos.join(',').toLowerCase()
+      : String(emp.modulos_activos || '').toLowerCase();
+    const hasAcademia = String(emp.modulo_activo || '').toLowerCase().includes('academia') || modsRaw.includes('academia');
+
+    const queries = [
       dbGet(`facturascli?idempresa=eq.${idempresa}&fecha=eq.${today}&select=total,pagada,tipo_comprobante&limit=500`),
       dbGet(`facturascli?idempresa=eq.${idempresa}&fecha=gte.${monthStart}&select=total&limit=2000`),
+      dbGet(`facturascli?idempresa=eq.${idempresa}&or=(pagada.is.false,pagada.is.null)&select=total&limit=1000`),
       dbGet(`gastos?idempresa=eq.${idempresa}&fecha=eq.${today}&select=total,concepto&limit=200`),
-      dbGet(`audit_log?idempresa=eq.${idempresa}&modulo=eq.ACADEMIA&accion=eq.COBRO_MATRICULA&fecha=gte.${today}T00:00:00&select=detalle&limit=200`),
       dbGet(`productos?idempresa=eq.${idempresa}&es_servicio=eq.false&stockfis=lte.5&select=referencia,descripcion,stockfis&limit=10`),
-    ]);
+    ];
+    if (hasAcademia) {
+      queries.push(
+        dbGet(`audit_log?idempresa=eq.${idempresa}&modulo=eq.ACADEMIA&accion=eq.COBRO_MATRICULA&fecha=gte.${today}T00:00:00&select=detalle&limit=200`),
+        dbGet(`audit_log?idempresa=eq.${idempresa}&modulo=eq.ACADEMIA&accion=eq.COBRO_MATRICULA&fecha=gte.${monthStart}T00:00:00&select=detalle&limit=1000`),
+        dbGet(`academia_inscripciones?idempresa=eq.${idempresa}&estado=neq.cancelado&select=precio_acordado,monto_pagado&limit=1000`)
+      );
+    }
 
-    const empName = empRows?.[0]?.nombrecorto || empRows?.[0]?.nombre || `Empresa #${idempresa}`;
-    const totalVentas = facRows.reduce((s, f) => s + Number(f.total || 0), 0);
-    const cantFacturas = facRows.length;
-    const totalMes = facMonthRows.reduce((s, f) => s + Number(f.total || 0), 0);
-    const totalAcademiaHoy = acadRows.reduce((s, a) => {
+    const results = await Promise.all(queries);
+    const [facRows, facMonthRows, cxcRows, gastoRows, lowStockRows] = results;
+    const acadHoyRows = hasAcademia ? (results[5] || []) : [];
+    const acadMesRows = hasAcademia ? (results[6] || []) : [];
+    const inscRows = hasAcademia ? (results[7] || []) : [];
+
+    const fmt = (n) => Number(n || 0).toLocaleString('es-DO', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const sumAcadLogs = (arr) => arr.reduce((s, a) => {
       const d = a.detalle || {};
       return s + Number(d.monto || d.monto_abonado || d.importe || d.total || 0);
     }, 0);
+
+    const totalVentas = facRows.reduce((s, f) => s + Number(f.total || 0), 0);
+    const cantFacturas = facRows.length;
+    const totalMes = facMonthRows.reduce((s, f) => s + Number(f.total || 0), 0);
+    const totalCxCFacturas = cxcRows.reduce((s, f) => s + Number(f.total || 0), 0);
     const totalGastos = gastoRows.reduce((s, g) => s + Number(g.total || 0), 0);
+
+    const totalAcademiaHoy = sumAcadLogs(acadHoyRows);
+    const totalAcademiaMes = sumAcadLogs(acadMesRows);
+    let acadPendiente = 0;
+    let acadPendienteCount = 0;
+    for (const i of inscRows) {
+      const saldo = Math.max(0, Number(i.precio_acordado || 0) - Number(i.monto_pagado || 0));
+      if (saldo > 0.01) {
+        acadPendiente += saldo;
+        acadPendienteCount++;
+      }
+    }
+
     const netoDia = totalVentas + totalAcademiaHoy - totalGastos;
+    const lowStockPreview = lowStockRows
+      .slice(0, 3)
+      .map(p => `${p.descripcion || p.referencia} (${p.stockfis ?? 0})`)
+      .join(', ');
 
     let aiInsight = '';
     if (useOllama && typeof ollamaGenerate === 'function') {
       try {
-        const prompt = `Eres el auditor interno de "${empName}". Redacta en español un comentario ejecutivo breve y preciso (máximo 2 oraciones, sin markdown). Datos reales de hoy (${today}): Ventas facturadas hoy RD$ ${totalVentas.toFixed(2)} (${cantFacturas} docs), Cobros Academia hoy RD$ ${totalAcademiaHoy.toFixed(2)}, Gastos hoy RD$ ${totalGastos.toFixed(2)}, Balance neto de hoy RD$ ${netoDia.toFixed(2)}, Ventas acumuladas del mes RD$ ${totalMes.toFixed(2)}, Productos con stock bajo: ${lowStockRows.length}. Si hoy no hubo ventas ni gastos, indícalo sin decir que hubo pérdida.`;
+        const acadTxt = hasAcademia
+          ? `, Academia hoy RD$ ${totalAcademiaHoy.toFixed(2)}, Academia mes RD$ ${totalAcademiaMes.toFixed(2)}, Cobros pendientes Academia RD$ ${acadPendiente.toFixed(2)} (${acadPendienteCount} alumnos)`
+          : '';
+        const prompt = `Eres el auditor interno de "${empName}". Redacta en español un comentario ejecutivo breve y preciso (máximo 2 oraciones, sin markdown). Datos reales (${today}): Ventas hoy RD$ ${totalVentas.toFixed(2)} (${cantFacturas} docs), Gastos hoy RD$ ${totalGastos.toFixed(2)}, Ventas del mes RD$ ${totalMes.toFixed(2)}, Cuentas por cobrar facturas RD$ ${totalCxCFacturas.toFixed(2)} (${cxcRows.length} docs)${acadTxt}, Productos con stock bajo: ${lowStockRows.length}. Si hoy no hubo ventas ni gastos, indícalo sin decir que hubo pérdida.`;
         aiInsight = (await ollamaGenerate(prompt, { temperature: 0.2 })).trim();
       } catch {
         aiInsight = '';
@@ -99,13 +141,27 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     const lines = [
       `📊 <b>${empName} — Resumen Diario (${today})</b>`,
       ``,
-      `💰 <b>Ventas Hoy:</b> RD$ ${totalVentas.toLocaleString('es-DO', { minimumFractionDigits: 2 })} (${cantFacturas} doc.)`,
-      ...(totalAcademiaHoy > 0 ? [`🎓 <b>Academia Hoy:</b> RD$ ${totalAcademiaHoy.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`] : []),
-      `💸 <b>Gastos Hoy:</b> RD$ ${totalGastos.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
-      `📈 <b>Balance Neto Hoy:</b> RD$ ${netoDia.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
-      `🗓️ <b>Acumulado del Mes:</b> RD$ ${totalMes.toLocaleString('es-DO', { minimumFractionDigits: 2 })}`,
-      `📦 <b>Stock bajo (≤5):</b> ${lowStockRows.length} producto(s)`,
+      `💰 <b>Ventas Hoy:</b> RD$ ${fmt(totalVentas)} (${cantFacturas} doc.)`,
+      `💸 <b>Gastos Hoy:</b> RD$ ${fmt(totalGastos)}`,
+      `📈 <b>Balance Neto Hoy:</b> RD$ ${fmt(netoDia)}`,
+      `🗓️ <b>Ventas del Mes:</b> RD$ ${fmt(totalMes)}`,
+      `🧾 <b>Cuentas por Cobrar (Facturas):</b> RD$ ${fmt(totalCxCFacturas)} (${cxcRows.length} ptes.)`,
     ];
+
+    if (hasAcademia) {
+      lines.push(
+        ``,
+        `🎓 <b>Módulo Academia:</b>`,
+        `  • Cobrado Hoy: RD$ ${fmt(totalAcademiaHoy)} | Mes: RD$ ${fmt(totalAcademiaMes)}`,
+        `  • Cobro Pendiente (Alumnos): RD$ ${fmt(acadPendiente)} (${acadPendienteCount} ptes.)`
+      );
+    }
+
+    lines.push(
+      ``,
+      `📦 <b>Stock bajo (≤5):</b> ${lowStockRows.length} producto(s)${lowStockPreview ? ` — <i>${lowStockPreview.replace(/[<>]/g, '')}</i>` : ''}`
+    );
+
     if (aiInsight) {
       lines.push(``, `💼 <i>Auditor Interno:</i> ${aiInsight.replace(/[<>]/g, '')}`);
     }
