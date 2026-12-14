@@ -224,11 +224,38 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     }
   });
 
+  function getRecipientChatIds(cfg) {
+    const ids = new Set();
+    if (Array.isArray(cfg?.destinatarios)) {
+      for (const d of cfg.destinatarios) {
+        const cid = typeof d === 'string' ? d.trim() : String(d?.chat_id || '').trim();
+        if (cid) ids.add(cid);
+      }
+    }
+    if (cfg?.chat_id && String(cfg.chat_id).trim()) {
+      ids.add(String(cfg.chat_id).trim());
+    }
+    return Array.from(ids);
+  }
+
+  async function sendToAllRecipients(token, chatIds, text) {
+    const results = await Promise.all(chatIds.map(cid => sendTelegramMessage(token, cid, text)));
+    const firstOk = results.find(r => r?.ok);
+    const firstErr = results.find(r => !r?.ok);
+    return {
+      ok: Boolean(firstOk),
+      sentCount: results.filter(r => r?.ok).length,
+      totalCount: chatIds.length,
+      error: firstOk ? null : (firstErr?.description || 'Telegram rechazó el envío.'),
+    };
+  }
+
   app.post('/api/telegram/test', async (req, res) => {
     try {
-      const { idempresa, chat_id, usar_ia_ollama = true } = req.body || {};
-      if (!idempresa || !chat_id) {
-        return res.status(400).json({ ok: false, error: 'Falta idempresa o chat_id.' });
+      const { idempresa, chat_id, destinatarios, usar_ia_ollama = true } = req.body || {};
+      const chatIds = getRecipientChatIds({ chat_id, destinatarios });
+      if (!idempresa || chatIds.length === 0) {
+        return res.status(400).json({ ok: false, error: 'Falta idempresa o al menos un chat_id.' });
       }
       const bot = await getMasterBot();
       if (!bot.token) {
@@ -236,11 +263,11 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       }
       const { text, usedOllama } = await buildDailySummaryText(idempresa, usar_ia_ollama);
       const header = `🧪 <b>MENSAJE DE PRUEBA</b>\n`;
-      const tg = await sendTelegramMessage(bot.token, chat_id, header + text);
-      if (!tg?.ok) {
-        return res.status(400).json({ ok: false, error: tg?.description || 'Telegram rechazó el envío.' });
+      const tg = await sendToAllRecipients(bot.token, chatIds, header + text);
+      if (!tg.ok) {
+        return res.status(400).json({ ok: false, error: tg.error });
       }
-      return res.json({ ok: true, used_ollama: usedOllama, preview: text });
+      return res.json({ ok: true, used_ollama: usedOllama, sent_count: tg.sentCount, preview: text });
     } catch (err) {
       return res.status(500).json({ ok: false, error: err.message });
     }
@@ -254,7 +281,8 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       }
       const cfgRows = await dbGet(`empresa_telegram_config?idempresa=eq.${idempresa}&limit=1`);
       const cfg = cfgRows?.[0];
-      if (!cfg?.activo || !cfg?.chat_id) {
+      const chatIds = getRecipientChatIds(cfg);
+      if (!cfg?.activo || chatIds.length === 0) {
         return res.json({ ok: true, skipped: true, reason: 'Telegram no activo para esta empresa.' });
       }
       const reglas = cfg.reglas || {};
@@ -273,8 +301,8 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       }
 
       const msg = `🔔 <b>${String(titulo).replace(/[<>]/g, '')}</b>\n${bodyText}`;
-      const tg = await sendTelegramMessage(bot.token, cfg.chat_id, msg);
-      return res.json({ ok: Boolean(tg?.ok), error: tg?.description || null });
+      const tg = await sendToAllRecipients(bot.token, chatIds, msg);
+      return res.json({ ok: tg.ok, sent_count: tg.sentCount, error: tg.error });
     } catch (err) {
       return res.status(500).json({ ok: false, error: err.message });
     }
@@ -291,15 +319,16 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
 
       const configs = await dbGet(`empresa_telegram_config?activo=eq.true&select=*&limit=200`);
       for (const cfg of configs) {
-        if (!cfg.chat_id) continue;
+        const chatIds = getRecipientChatIds(cfg);
+        if (chatIds.length === 0) continue;
         if (cfg.reglas?.resumen_diario === false) continue;
         if (cfg.ultimo_resumen_fecha === today) continue;
         const target = cfg.hora_resumen || '20:00';
         if (hhmm < target) continue;
 
         const { text } = await buildDailySummaryText(cfg.idempresa, cfg.usar_ia_ollama !== false);
-        const tg = await sendTelegramMessage(bot.token, cfg.chat_id, text);
-        if (tg?.ok) {
+        const tg = await sendToAllRecipients(bot.token, chatIds, text);
+        if (tg.ok) {
           await dbUpsert('empresa_telegram_config', { idempresa: cfg.idempresa, ultimo_resumen_fecha: today });
         }
       }
