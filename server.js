@@ -6,6 +6,7 @@ import { registerBackupRunner } from './backupRunner.js';
 import { registerGhostBlogRoutes } from './ghostBlogRouter.js';
 import { registerTelegramRoutes } from './telegramRouter.js';
 import { registerApiKeyRoutes } from './apiKeysRouter.js';
+import { registerWhatsAppRoutes } from './whatsappRouter.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -846,6 +847,12 @@ registerTelegramRoutes(app, {
 });
 
 registerApiKeyRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeKey: INSFORGE_KEY,
+  schema: SCHEMA,
+});
+
+registerWhatsAppRoutes(app, {
   insforgeUrl: INSFORGE_URL,
   insforgeKey: INSFORGE_KEY,
   schema: SCHEMA,

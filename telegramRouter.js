@@ -153,6 +153,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       dbGet(`facturascli?idempresa=eq.${idempresa}&or=(pagada.is.false,pagada.is.null)&select=total&limit=1000`),
       dbGet(`gastos?idempresa=eq.${idempresa}&fecha=eq.${today}&select=total,concepto&limit=200`),
       dbGet(`productos?idempresa=eq.${idempresa}&es_servicio=eq.false&stockfis=lte.5&select=referencia,descripcion,stockfis&limit=10`),
+      dbGet(`facturasprov?idempresa=eq.${idempresa}&or=(pagada.is.false,pagada.is.null)&select=total&limit=1000`),
     ];
     if (hasAcademia) {
       queries.push(
@@ -163,10 +164,10 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     }
 
     const results = await Promise.all(queries);
-    const [facRows, facMonthRows, cxcRows, gastoRows, lowStockRows] = results;
-    const acadHoyRows = hasAcademia ? (results[5] || []) : [];
-    const acadMesRows = hasAcademia ? (results[6] || []) : [];
-    const inscRows = hasAcademia ? (results[7] || []) : [];
+    const [facRows, facMonthRows, cxcRows, gastoRows, lowStockRows, cxpRows] = results;
+    const acadHoyRows = hasAcademia ? (results[6] || []) : [];
+    const acadMesRows = hasAcademia ? (results[7] || []) : [];
+    const inscRows = hasAcademia ? (results[8] || []) : [];
 
     const sumAcadLogs = (arr) => arr.reduce((s, a) => {
       const d = a.detalle || {};
@@ -177,6 +178,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     const cantFacturas = facRows.length;
     const totalMes = facMonthRows.reduce((s, f) => s + Number(f.total || 0), 0);
     const totalCxCFacturas = cxcRows.reduce((s, f) => s + Number(f.total || 0), 0);
+    const totalCxPProveedores = (cxpRows || []).reduce((s, f) => s + Number(f.total || 0), 0);
     const totalGastos = gastoRows.reduce((s, g) => s + Number(g.total || 0), 0);
 
     const totalAcademiaHoy = sumAcadLogs(acadHoyRows);
@@ -215,6 +217,7 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       `📈 <b>Balance Neto Hoy:</b> RD$ ${fmt(netoDia)}`,
       `🗓️ <b>Ventas del Mes:</b> RD$ ${fmt(totalMes)}`,
       `🧾 <b>Cuentas por Cobrar (Facturas):</b> RD$ ${fmt(totalCxCFacturas)} (${cxcRows.length} ptes.)`,
+      ...(totalCxPProveedores > 0 ? [`🏦 <b>Cuentas por Pagar (Prov.):</b> RD$ ${fmt(totalCxPProveedores)} (${cxpRows.length} ptes.)`] : []),
     ];
     if (hasAcademia) {
       lines.push(
