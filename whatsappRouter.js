@@ -1,6 +1,9 @@
 /**
- * Rutas de WhatsApp Business Multi-Tenant (Evolution API & Meta Cloud API)
+ * Rutas de WhatsApp Business Multi-Tenant (OpenWA, Evolution API & Meta Cloud API)
  */
+const lastSendByCompany = new Map();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export function registerWhatsAppRoutes(app, { insforgeUrl, insforgeKey, schema }) {
   const base = (insforgeUrl || '').replace(/\/$/, '');
   const headers = {
@@ -33,7 +36,45 @@ export function registerWhatsAppRoutes(app, { insforgeUrl, insforgeKey, schema }
     }
     const provider = String(cfg.provider || 'evolution').toLowerCase();
     const token = String(cfg.api_token || '').trim();
-    if (!token) return { ok: false, error: 'Falta el Token / API Key de WhatsApp.' };
+    if (!token && provider !== 'openwa') {
+      return { ok: false, error: 'Falta el Token / API Key de WhatsApp.' };
+    }
+
+    // Pausa anti-baneo (mínimo 4s entre envíos de la misma empresa en APIs no oficiales)
+    if (provider === 'openwa' || provider === 'evolution') {
+      const empKey = String(cfg.idempresa || 'global');
+      const prev = lastSendByCompany.get(empKey) || 0;
+      const waitMs = Math.max(0, 4000 - (Date.now() - prev));
+      if (waitMs > 0) await sleep(waitMs);
+      lastSendByCompany.set(empKey, Date.now());
+    }
+
+    if (provider === 'openwa') {
+      const apiUrl = String(cfg.api_url || '').replace(/\/$/, '');
+      if (!apiUrl) {
+        return { ok: false, error: 'Falta la URL del servidor OpenWA.' };
+      }
+      const reqHeaders = { 'Content-Type': 'application/json' };
+      if (token) {
+        reqHeaders.api_key = token;
+        reqHeaders.Authorization = `Bearer ${token}`;
+      }
+      const resp = await fetch(`${apiUrl}/sendText`, {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify({
+          args: {
+            to: `${number}@c.us`,
+            content: message,
+          },
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || json?.success === false) {
+        return { ok: false, error: json?.error?.message || json?.message || json?.error || `OpenWA HTTP ${resp.status}` };
+      }
+      return { ok: true, id: json?.response || json?.id || null };
+    }
 
     if (provider === 'meta') {
       const phoneId = String(cfg.phone_number_id || '').trim();
