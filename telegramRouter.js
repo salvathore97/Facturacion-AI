@@ -113,6 +113,9 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
         { text: '🏛️ NCF', callback_data: 'cmd:ncf' },
         { text: '🔍 Auditoría', callback_data: 'cmd:auditoria' },
       ],
+      [
+        { text: '✂️ Comisiones', callback_data: 'cmd:comisiones' },
+      ],
     ];
     if (hasMultipleCompanies) {
       inline_keyboard.push([{ text: '🏢 Cambiar Empresa', callback_data: 'cmd:empresas' }]);
@@ -302,6 +305,52 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
     return lines.join('\n');
   }
 
+  async function buildClienteReport(idempresa, empName, query = '') {
+    const cleanQ = String(query || '').trim();
+    if (!cleanQ) {
+      return `👤 <b>${empName} — Consultar Cliente</b>\n\nEscribe: <code>/cliente nombre</code> (ej. <code>/cliente Juan</code>) para ver su saldo pendiente.`;
+    }
+    const safe = encodeURIComponent(cleanQ.replace(/[(),]/g, ''));
+    const clientes = await dbGet(`clientes?idempresa=eq.${idempresa}&or=(nombre.ilike.*${safe}*,cifnif.ilike.*${safe}*)&select=codcliente,nombre,cifnif,telefono1&limit=5`);
+    if (clientes.length === 0) return `👤 <b>${empName}</b>\n\nNo se encontró cliente con "${cleanQ}".`;
+    const codes = clientes.map(c => c.codcliente).join(',');
+    const facsPtes = await dbGet(`facturascli?idempresa=eq.${idempresa}&codcliente=in.(${codes})&or=(pagada.is.false,pagada.is.null)&select=codcliente,total&limit=200`);
+    const saldoMap = {};
+    for (const f of facsPtes) saldoMap[f.codcliente] = (saldoMap[f.codcliente] || 0) + Number(f.total || 0);
+    const lines = [`👤 <b>${empName} — Clientes "${cleanQ}"</b>`, ``];
+    for (const c of clientes) {
+      lines.push(`• <b>${c.nombre}</b> (${c.codcliente})${c.telefono1 ? ` · ${c.telefono1}` : ''}\n  Saldo pendiente: <b>RD$ ${fmt(saldoMap[c.codcliente] || 0)}</b>`);
+    }
+    return lines.join('\n');
+  }
+
+  async function buildComisionesReport(idempresa, empName) {
+    const monthStart = `${getRdNow().toISOString().split('T')[0].slice(0, 7)}-01`;
+    const [barberos, citas] = await Promise.all([
+      dbGet(`barberia_barberos?id_empresa=eq.${idempresa}&select=id,nombre&limit=50`),
+      dbGet(`barberia_citas?id_empresa=eq.${idempresa}&estado=eq.completada&fecha=gte.${monthStart}&select=id_barbero,total,comision_generada&limit=500`),
+    ]);
+    if (barberos.length === 0 && citas.length === 0) {
+      return `✂️ <b>${empName} — Comisiones</b>\n\nNo hay citas completadas con comisiones registradas este mes.`;
+    }
+    const nameMap = new Map(barberos.map(b => [b.id, b.nombre]));
+    const totals = {};
+    for (const c of citas) {
+      const bName = nameMap.get(c.id_barbero) || 'Sin asignar';
+      if (!totals[bName]) totals[bName] = { ventas: 0, comision: 0, count: 0 };
+      totals[bName].ventas += Number(c.total || 0);
+      totals[bName].comision += Number(c.comision_generada || 0);
+      totals[bName].count++;
+    }
+    const entries = Object.entries(totals);
+    if (entries.length === 0) return `✂️ <b>${empName} — Comisiones</b>\n\nSin citas completadas en lo que va de mes.`;
+    const lines = [`✂️ <b>${empName} — Comisiones del Mes</b>`, ``];
+    for (const [nombre, d] of entries) {
+      lines.push(`• <b>${nombre}</b> (${d.count} citas): Ventas RD$ ${fmt(d.ventas)} · Comisión <b>RD$ ${fmt(d.comision)}</b>`);
+    }
+    return lines.join('\n');
+  }
+
   async function handleTelegramCommand(token, chatId, rawText, callbackId = null) {
     const text = String(rawText || '').trim();
     const authCompanies = await getAuthorizedCompaniesForChat(chatId);
@@ -371,8 +420,16 @@ export function registerTelegramRoutes(app, { insforgeUrl, insforgeKey, schema, 
       await sendTelegramMessage(token, chatId, await buildAuditReport(activeId), menu);
       return;
     }
+    if (cmd.startsWith('/cliente')) {
+      await sendTelegramMessage(token, chatId, await buildClienteReport(activeId, empName, text.slice(8).trim()), menu);
+      return;
+    }
+    if (cmd === '/comisiones' || cmd === 'cmd:comisiones') {
+      await sendTelegramMessage(token, chatId, await buildComisionesReport(activeId, empName), menu);
+      return;
+    }
 
-    await sendTelegramMessage(token, chatId, `💼 <b>${empName}</b> — Usa los botones o comandos: <code>/hoy</code>, <code>/caja</code>, <code>/cxc</code>, <code>/stock</code>, <code>/ncf</code>, <code>/auditoria</code>`, menu);
+    await sendTelegramMessage(token, chatId, `💼 <b>${empName}</b> — Usa los botones o comandos: <code>/hoy</code>, <code>/caja</code>, <code>/cxc</code>, <code>/stock</code>, <code>/ncf</code>, <code>/cliente</code>, <code>/comisiones</code>, <code>/auditoria</code>`, menu);
   }
 
   // Poller único de getUpdates (cada 3s) para botones flotantes, comandos y caché de recentChats
