@@ -8,6 +8,7 @@ import { registerTelegramRoutes } from './telegramRouter.js';
 import { registerApiKeyRoutes } from './apiKeysRouter.js';
 import { registerWhatsAppRoutes } from './whatsappRouter.js';
 import { registerPagosRoutes } from './pagosRouter.js';
+import { registerEmailRoutes } from './emailRouter.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -860,6 +861,12 @@ registerWhatsAppRoutes(app, {
 });
 
 registerPagosRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeKey: INSFORGE_KEY,
+  schema: SCHEMA,
+});
+
+registerEmailRoutes(app, {
   insforgeUrl: INSFORGE_URL,
   insforgeKey: INSFORGE_KEY,
   schema: SCHEMA,
