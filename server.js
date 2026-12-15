@@ -9,6 +9,7 @@ import { registerApiKeyRoutes } from './apiKeysRouter.js';
 import { registerWhatsAppRoutes } from './whatsappRouter.js';
 import { registerPagosRoutes } from './pagosRouter.js';
 import { registerEmailRoutes } from './emailRouter.js';
+import { registerEcfRoutes } from './ecfRouter.js';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
@@ -867,6 +868,12 @@ registerPagosRoutes(app, {
 });
 
 registerEmailRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeKey: INSFORGE_KEY,
+  schema: SCHEMA,
+});
+
+registerEcfRoutes(app, {
   insforgeUrl: INSFORGE_URL,
   insforgeKey: INSFORGE_KEY,
   schema: SCHEMA,
