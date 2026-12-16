@@ -5,6 +5,7 @@ import Redis from 'ioredis';
 import { registerBackupRunner } from './backupRunner.js';
 import { registerGhostBlogRoutes } from './ghostBlogRouter.js';
 import { registerTelegramRoutes } from './telegramRouter.js';
+import { registerTelegramBugsRoutes } from './telegramBugsRouter.js';
 import { registerApiKeyRoutes } from './apiKeysRouter.js';
 import { registerWhatsAppRoutes } from './whatsappRouter.js';
 import { registerPagosRoutes } from './pagosRouter.js';
@@ -843,6 +844,13 @@ app.get('/docs', (req, res) => {
 });
 
 registerTelegramRoutes(app, {
+  insforgeUrl: INSFORGE_URL,
+  insforgeKey: INSFORGE_KEY,
+  schema: SCHEMA,
+  ollamaGenerate,
+});
+
+registerTelegramBugsRoutes(app, {
   insforgeUrl: INSFORGE_URL,
   insforgeKey: INSFORGE_KEY,
   schema: SCHEMA,
